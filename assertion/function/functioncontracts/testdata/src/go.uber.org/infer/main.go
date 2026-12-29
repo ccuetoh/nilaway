@@ -466,3 +466,19 @@ func deferRecoverReturnNil(x *int) *int {
 	}
 	return x
 }
+
+// A self-loop block with phi nodes must learn new branch facts on the backedge
+// without mutating stored predecessor tables or losing the contract.
+func selfLoopPhi(x *int) *int {
+	if x == nil {
+		return nil
+	}
+	p := nilOrNonnilIntPointer()
+	q := nilOrNonnilIntPointer()
+loop:
+	p, q = q, p
+	if q != nil {
+		goto loop
+	}
+	return x
+}

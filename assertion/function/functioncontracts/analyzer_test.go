@@ -119,6 +119,9 @@ func TestInfer(t *testing.T) {
 		getFuncObj(pass, "zeroFactBranchValidContract"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
+		getFuncObj(pass, "selfLoopPhi"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
 		getFuncObj(pass, "onlyLocalVar"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
@@ -165,10 +168,14 @@ func TestInfer(t *testing.T) {
 	require.NotNil(t, fn)
 	entry := fn.Blocks[0]
 	require.Len(t, entry.Succs, 2)
+	cond := decodeBranch(entry)
+	var scope nilnessScope
+	empty := scope.emptyTable()
 	for _, succ := range entry.Succs {
-		lTable, ok := learnNilness(succ, entry, nilnessTable{})
+		val, nn, ok := evalBranch(succ, cond, empty)
 		require.True(t, ok)
-		require.Empty(t, lTable)
+		require.Nil(t, val)
+		require.Equal(t, unknown, nn)
 	}
 }
 
