@@ -405,3 +405,64 @@ func lateCounterexample(x *int) *int {
 	}
 	return y
 }
+
+// A reachable return nil behind a non-pointer branch (0 learned nilness facts) is
+// a counterexample to nonnil -> nonnil and must not be dropped.
+func zeroFactBranchReturnNil(x *int) *int {
+	if repeat {
+		return nil
+	}
+	if x != nil {
+		return x
+	}
+	return nil
+}
+
+// A valid nonnil -> nonnil contract must still be inferred when a zero-fact
+// branch reaches a return returning the parameter alongside a return nil branch.
+func zeroFactBranchValidContract(x *int) *int {
+	if repeat {
+		return x
+	}
+	if x == nil {
+		return nil
+	}
+	return x
+}
+
+// Comparing two values of unknown nilness must not record an explicit unknown
+// entry, while the reachable return nil must still prevent contract inference.
+func unknownPtrEqReturnNil(x *int) *int {
+	if nilOrNonnilIntPointer() == x {
+		return nil
+	}
+	if x != nil {
+		return x
+	}
+	return nil
+}
+
+// A multi-block branch unreachable under nilness facts must stay empty and
+// must not synthesize an empty table when popped.
+func deadMultiBlockBranch(x *int) *int {
+	if x != nil {
+		if x == nil {
+			if repeat {
+				return nil
+			}
+			return nil
+		}
+		return x
+	}
+	return nil
+}
+
+// A function with a defer can return nil via the recover block and must not
+// infer nonnil -> nonnil.
+func deferRecoverReturnNil(x *int) *int {
+	defer func() { _ = recover() }()
+	if x == nil {
+		return nil
+	}
+	return x
+}

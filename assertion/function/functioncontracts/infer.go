@@ -46,30 +46,25 @@ func inferContracts(fn *ssa.Function) Contracts {
 		return nil
 	}
 
-	nilnessTableSetByBB := make(map[*ssa.BasicBlock]nilnessTableSet)
 	// No need of an expensive dataflow analysis if we can derive contracts from the return
 	// instructions directly.
-	if ctrs := deriveContracts(retInstrs, fn, nilnessTableSetByBB); len(ctrs) != 0 {
+	if ctrs := deriveContracts(retInstrs, fn, nil); len(ctrs) != 0 {
 		return ctrs
 	}
 
+	nilnessTableSetByBB := make(map[*ssa.BasicBlock]nilnessTableSet)
 	param := contractParam(fn)
 
-	// Add the entry block to the queue.
-	// TODO: visit fn.Recover.
-	var queue []*ssa.BasicBlock
-	queue = append(queue, fn.Blocks[0])
-	seen := make([]bool, len(fn.Blocks)) // seen[i] means we have visited block i at least once.
+	// Add the entry block (and the recover block, if any) to the queue.
+	queue := []*ssa.BasicBlock{fn.Blocks[0]}
+	if fn.Recover != nil {
+		queue = append(queue, fn.Recover)
+	}
 
 	// Visit every block in the queue.
 	for len(queue) > 0 {
 		b := queue[0]
 		queue = queue[1:]
-
-		// Create a nilnessTableSet for this block if it doesn't exist.
-		if _, ok := nilnessTableSetByBB[b]; !ok {
-			nilnessTableSetByBB[b] = newNilnessTableSet()
-		}
 
 		// Propagate nilnessTables from predecessors. Union every predecessor's nilnessTableSet
 		// into this block's nilnessTableSet.
@@ -77,16 +72,10 @@ func inferContracts(fn *ssa.Function) Contracts {
 		// Map each predecessor to the nilnessTables propagated from it.
 		nilnessTablesUnderPred := make(map[*ssa.BasicBlock]nilnessTableSet)
 		for _, pred := range b.Preds {
-			var nilnessTableSetOfPred nilnessTableSet
-			if !seen[pred.Index] {
-				// Skip any predecessor that has not been visited yet.
+			nilnessTableSetOfPred := nilnessTableSetByBB[pred]
+			if len(nilnessTableSetOfPred) == 0 {
+				// Skip any predecessor that has not been reached along a feasible path.
 				continue
-			}
-			if r, ok := nilnessTableSetByBB[pred]; ok && len(r) != 0 {
-				nilnessTableSetOfPred = r
-			} else {
-				nilnessTableSetOfPred = newNilnessTableSet()
-				nilnessTableSetOfPred, _ = add(nilnessTableSetOfPred, nilnessTable{})
 			}
 			nilnessTableSetUnderThisPred := newNilnessTableSet()
 			for _, table := range nilnessTableSetOfPred {
@@ -112,8 +101,8 @@ func inferContracts(fn *ssa.Function) Contracts {
 					pred := b.Preds[i]
 					if _, ok := nilnessTablesUnderPred[pred]; !ok {
 						// There is no table set up for this predecessor because the predecessor is
-						// skipped in the previous for loop, since it is not visited yet. We skip
-						// it here as well.
+						// skipped in the previous for loop, since it has not been reached along a
+						// feasible path. We skip it here as well.
 						continue
 					}
 					for _, table := range nilnessTablesUnderPred[pred] {
@@ -137,12 +126,11 @@ func inferContracts(fn *ssa.Function) Contracts {
 
 		// Update nilnessTableSetByBB for this block.
 		var isUpdated bool
+		if b == fn.Blocks[0] || b == fn.Recover {
+			nilnessTableSetByBB[b], isUpdated = add(nilnessTableSetByBB[b], nilnessTable{})
+		}
 		for _, pred := range b.Preds {
 			for _, table := range nilnessTablesUnderPred[pred] {
-				if len(table) == 0 {
-					continue
-				}
-				// Only save the table if it is not empty.
 				var added bool
 				nilnessTableSetByBB[b], added = add(nilnessTableSetByBB[b], table)
 				// A later duplicate must not hide an earlier new table.
@@ -151,10 +139,9 @@ func inferContracts(fn *ssa.Function) Contracts {
 		}
 
 		// No need to visit the successors if the nilness table set of this block is not updated.
-		if seen[b.Index] && !isUpdated {
+		if !isUpdated {
 			continue
 		}
-		seen[b.Index] = true
 
 		// Saved tables are never removed or modified. A counterexample at a return
 		// therefore cannot be repaired by propagating more states through the graph.
@@ -178,9 +165,9 @@ func inferContracts(fn *ssa.Function) Contracts {
 // learnNilness learns nilness for the block succ, extended from one nilnessTable table of its
 // predecessor pred. The function creates a new nilnessTable that stores **only newly learned**
 // nilness for succ block and a bool flag that indicates whether a conflict is seen when going to
-// succ block from pred block. If there is no a conflict, the bool flag is true, otherwise it is
-// false. Note, when the bool flag is false, the returned nilnessTable can be empty because we do
-// not learn nilness for al kinds of conditions. For now we support only what is supported in
+// succ block from pred block. If there is no conflict, the bool flag is true, otherwise it is
+// false. Note, when the bool flag is true, the returned nilnessTable can be empty because we do
+// not learn nilness for all kinds of conditions. For now we support only what is supported in
 // the function branch.
 func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable) (nilnessTable, bool) {
 	lTable := nilnessTable{} // learned nilnessTable
@@ -203,6 +190,11 @@ func learnNilness(succ *ssa.BasicBlock, pred *ssa.BasicBlock, table nilnessTable
 		}
 		// conflict
 		return lTable, false
+	}
+
+	// Both operands are unknown. We don't need to record an explicit entry.
+	if xnil == unknown && ynil == unknown {
+		return lTable, true
 	}
 
 	// Only one operand is known of nilness.
@@ -245,11 +237,11 @@ func deriveContracts(
 	for _, retInstr := range retInstrs {
 		// b ends with a return
 		ret := retInstr.Results[0]
-		tables := newNilnessTableSet()
-		if r, ok := nilnessTableSetByBB[retInstr.Block()]; ok {
-			tables = r
+		var tables nilnessTableSet
+		if nilnessTableSetByBB == nil {
+			tables = nilnessTableSet{nilnessTable{}}
 		} else {
-			tables, _ = add(tables, nilnessTable{})
+			tables = nilnessTableSetByBB[retInstr.Block()]
 		}
 		for _, table := range tables {
 			totalChoices++
@@ -316,7 +308,8 @@ func deriveContracts(
 // application at call sites, which uses the declared argument and parameter annotation sites) is
 // about the declared parameter, so we skip the receiver there. Otherwise, fluent methods that
 // return their receiver (e.g., `func (z *Int) Neg(x *Int) *Int { ...; return z }`) would
-// incorrectly match the `param == ret` rule via the receiver and be given a contract about `x`.
+// incorrectly match the `isSameValue(param, ret)` rule via the receiver and be given a contract
+// about `x`.
 func contractParam(fn *ssa.Function) *ssa.Parameter {
 	if fn.Signature.Params().Len() == 0 {
 		// Only a method can reach here (see collectFunctionContracts), so fn.Params[0] is the
@@ -353,7 +346,25 @@ func blockHasContractCounterexample(b *ssa.BasicBlock, param ssa.Value, tables n
 // Unknown nilness also prevents inference, except when the parameter itself is returned.
 func isContractCounterexample(param, ret ssa.Value, pNil, rNil nilness) bool {
 	return pNil != isnil && rNil != isnonnil &&
-		!(pNil == unknown && rNil == unknown && param == ret)
+		!(pNil == unknown && rNil == unknown && isSameValue(param, ret))
+}
+
+// isSameValue reports whether ret is provably the same SSA value as param, including
+// trivial phi nodes whose every incoming edge is param.
+func isSameValue(param, ret ssa.Value) bool {
+	if param == ret {
+		return true
+	}
+	phi, ok := ret.(*ssa.Phi)
+	if !ok || len(phi.Edges) == 0 {
+		return false
+	}
+	for _, edge := range phi.Edges {
+		if edge != param {
+			return false
+		}
+	}
+	return true
 }
 
 func getReturnInstrs(fn *ssa.Function) []*ssa.Return {

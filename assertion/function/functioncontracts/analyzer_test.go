@@ -27,6 +27,7 @@ import (
 	"go.uber.org/nilaway/util/analysishelper"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 )
 
 func TestAnalyzer(t *testing.T) {
@@ -112,6 +113,12 @@ func TestInfer(t *testing.T) {
 		getFuncObj(pass, "propagateNewState"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
+		getFuncObj(pass, "deadMultiBlockBranch"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
+		getFuncObj(pass, "zeroFactBranchValidContract"): {
+			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
+		},
 		getFuncObj(pass, "onlyLocalVar"): {
 			Contract{Ins: []ContractVal{NonNil}, Outs: []ContractVal{NonNil}},
 		},
@@ -150,6 +157,18 @@ func TestInfer(t *testing.T) {
 	}
 	if diff := cmp.Diff(expected, actual); diff != "" {
 		require.Fail(t, fmt.Sprintf("inferred contracts mismatch (-want +got):\n%s", diff))
+	}
+
+	// Verify that comparing two values of unknown nilness records no explicit unknown entries.
+	prog := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).Pkg.Prog
+	fn := prog.FuncValue(getFuncObj(pass, "unknownPtrEqReturnNil"))
+	require.NotNil(t, fn)
+	entry := fn.Blocks[0]
+	require.Len(t, entry.Succs, 2)
+	for _, succ := range entry.Succs {
+		lTable, ok := learnNilness(succ, entry, nilnessTable{})
+		require.True(t, ok)
+		require.Empty(t, lTable)
 	}
 }
 
